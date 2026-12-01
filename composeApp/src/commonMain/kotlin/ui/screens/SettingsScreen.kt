@@ -129,7 +129,7 @@ fun SettingsScreen(
         }
 
         SectionCard("About") {
-            Text("Repvane 1.5.1", style = MaterialTheme.typography.bodyMedium)
+            Text("Repvane 1.6.0", style = MaterialTheme.typography.bodyMedium)
             Text(
                 "Weights are in kg. Estimated 1RM uses the Epley formula: weight × (1 + reps / 30).",
                 style = MaterialTheme.typography.bodySmall,

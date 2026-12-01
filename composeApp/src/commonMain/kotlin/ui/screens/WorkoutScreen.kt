@@ -275,7 +275,7 @@ private fun ActiveWorkout(
     val restTitle = sets.maxByOrNull { it.performedAt }?.let { exerciseById[it.exerciseId]?.name }.orEmpty()
     LaunchedEffect(restEndAt, restOff) {
         when {
-            restEndAt != null -> restNotifier.start(restEndAt, restTitle)
+            restEndAt != null -> restNotifier.start(restEndAt, restTitle, (rest as? RestState.Resting)?.totalMillis ?: 0L)
             restOff -> restNotifier.cancel()
         }
     }
