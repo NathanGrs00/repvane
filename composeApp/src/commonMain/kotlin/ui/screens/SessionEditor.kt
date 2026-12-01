@@ -43,6 +43,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -95,6 +97,10 @@ fun SessionEditor(
     val ratings by repository.ratings.collectAsState(emptyList())
     val notes by repository.sessionNotes.collectAsState(emptyList())
     var showPicker by remember { mutableStateOf(false) }
+    // Barbell info panels the user opened (warm-up, plates), per exercise; kept for the whole workout,
+    // also when a card scrolls out of view.
+    val showWarmup = remember(session.id) { mutableStateMapOf<String, Boolean>() }
+    val showPlates = remember(session.id) { mutableStateMapOf<String, Boolean>() }
 
     // Exercises in session order (superset partners kept together), plus any that only appear in sets
     // (e.g. synced from another device).
@@ -158,6 +164,10 @@ fun SessionEditor(
             ExerciseCard(
                 exerciseId = exerciseId,
                 exercise = exercise,
+                showWarmup = showWarmup[exerciseId] == true,
+                onToggleWarmup = { showWarmup[exerciseId] = showWarmup[exerciseId] != true },
+                showPlates = showPlates[exerciseId] == true,
+                onTogglePlates = { showPlates[exerciseId] = showPlates[exerciseId] != true },
                 sessionNote = notesForExercise.firstOrNull { it.sessionId == session.id }?.note,
                 previousNote = history.firstOrNull()?.let { prev -> notesForExercise.firstOrNull { it.sessionId == prev.sessionId }?.note },
                 onSaveSessionNote = { repository.setSessionNote(session.id, exerciseId, it) },
@@ -219,6 +229,10 @@ fun SessionEditor(
 private fun ExerciseCard(
     exerciseId: String,
     exercise: Exercise?,
+    showWarmup: Boolean,
+    onToggleWarmup: () -> Unit,
+    showPlates: Boolean,
+    onTogglePlates: () -> Unit,
     sessionNote: String?,
     previousNote: String?,
     onSaveSessionNote: (String) -> Unit,
@@ -397,9 +411,25 @@ private fun ExerciseCard(
                     )
                     NumberStepper(reps, { reps = it }, "reps", step = 1.0, decimal = false, modifier = Modifier.weight(1f))
                 }
-                if (exercise?.isBarbell == true && parsedWeight != null && parsedWeight > 0) {
-                    if (sets.isEmpty()) WarmupBox(parsedWeight, barWeight)
-                    PlateLine(parsedWeight, barWeight)
+                if (exercise?.isBarbell == true) {
+                    // Opt-in helpers: hidden until the user taps their button.
+                    val working = parsedWeight?.takeIf { it > 0 }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (sets.isEmpty()) {
+                            InfoToggle("Warm-up", selected = showWarmup, onClick = onToggleWarmup)
+                        }
+                        InfoToggle("Plates", selected = showPlates, onClick = onTogglePlates)
+                    }
+                    if (working != null) {
+                        if (showWarmup && sets.isEmpty()) WarmupBox(working, barWeight)
+                        if (showPlates) PlateLine(working, barWeight)
+                    } else if (showWarmup || showPlates) {
+                        Text(
+                            "Enter a weight to see ${if (showPlates) "plates" else "warm-up sets"}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Button(
                     onClick = {
@@ -465,6 +495,21 @@ private fun ExerciseCard(
             onDismiss = { editingSet = null },
         )
     }
+}
+
+/** A toggle button that shows or hides an optional info panel (e.g. warm-up sets). */
+@Composable
+private fun InfoToggle(label: String, selected: Boolean, onClick: () -> Unit) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label) },
+        leadingIcon = if (selected) {
+            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+        } else {
+            null
+        },
+    )
 }
 
 @Composable

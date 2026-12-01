@@ -21,7 +21,8 @@ import android.os.VibratorManager
 import ui.RestNotifier
 
 /**
- * Foreground service that shows the rest countdown on the lock screen / notification shade and,
+ * Foreground service that shows the rest countdown on the lock screen / notification shade
+ * (the time left as the notification title, updated every second, plus a progress bar) and,
  * when rest is over, vibrates and posts a "Rest done" notification with sound. Skips the alert
  * if the app is open (the app shows its own green glow and vibrates).
  */
@@ -29,7 +30,18 @@ class RestTimerService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private val finish = Runnable { onRestDone() }
+    private val tick = object : Runnable {
+        override fun run() {
+            val remaining = endAt - System.currentTimeMillis()
+            if (remaining <= 0) return
+            getSystemService(NotificationManager::class.java).notify(COUNTDOWN_ID, countdownNotification())
+            // Next update just after the next whole second, so the display never skips a second.
+            handler.postDelayed(this, (remaining % 1000).let { if (it == 0L) 1000L else it } + 5)
+        }
+    }
     private var title = "Rest"
+    private var endAt = 0L
+    private var totalMillis = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -38,12 +50,13 @@ class RestTimerService : Service() {
             stop()
             return START_NOT_STICKY
         }
-        val endAt = intent?.getLongExtra(EXTRA_END_AT, 0L) ?: 0L
+        endAt = intent?.getLongExtra(EXTRA_END_AT, 0L) ?: 0L
         title = intent?.getStringExtra(EXTRA_TITLE) ?: "Rest"
         val remaining = endAt - System.currentTimeMillis()
+        totalMillis = (intent?.getLongExtra(EXTRA_TOTAL, 0L) ?: 0L).takeIf { it >= remaining } ?: remaining
         createChannels(this)
         // A service started with startForegroundService() must always call startForeground().
-        val notification = countdownNotification(endAt)
+        val notification = countdownNotification()
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(COUNTDOWN_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -62,24 +75,34 @@ class RestTimerService : Service() {
             .apply { acquire(remaining + 10_000) }
         handler.removeCallbacks(finish)
         handler.postDelayed(finish, remaining)
+        handler.removeCallbacks(tick)
+        handler.post(tick)
         return START_NOT_STICKY
     }
 
-    private fun countdownNotification(endAt: Long): Notification =
-        Notification.Builder(this, CHANNEL_COUNTDOWN)
+    /** "Rest · 0:42 left" as the title (large, visible collapsed and on the lock screen) plus a progress bar. */
+    private fun countdownNotification(): Notification {
+        val remaining = (endAt - System.currentTimeMillis()).coerceAtLeast(0)
+        val left = formatSeconds((remaining + 999) / 1000)
+        val total = totalMillis.coerceAtLeast(1)
+        val elapsedPercent = (((total - remaining).coerceIn(0, total)) * 100 / total).toInt()
+        return Notification.Builder(this, CHANNEL_COUNTDOWN)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Resting · $title")
-            .setContentText("Next set when the timer hits 0")
-            .setWhen(endAt)
-            .setShowWhen(true)
-            .setUsesChronometer(true)
-            .setChronometerCountDown(true)
+            .setContentTitle("Rest · $left left")
+            .setContentText(if (title.isNotBlank()) "$title · next set at 0:00" else "Next set at 0:00")
+            .setProgress(100, elapsedPercent, false)
+            .setShowWhen(false)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_STOPWATCH)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(openAppIntent(this))
+            .apply {
+                // Show right away instead of after Android's up-to-10-second delay for foreground services.
+                if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            }
             .build()
+    }
 
     private fun onRestDone() {
         if (!WorkoutApplication.isInForeground) {
@@ -111,6 +134,7 @@ class RestTimerService : Service() {
 
     private fun stop() {
         handler.removeCallbacks(finish)
+        handler.removeCallbacks(tick)
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -119,25 +143,34 @@ class RestTimerService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(finish)
+        handler.removeCallbacks(tick)
         wakeLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
     }
 
     companion object {
-        private const val CHANNEL_COUNTDOWN = "rest_countdown"
+        // v2: default importance (silent) so the countdown is shown on the lock screen and in the
+        // collapsed shade; the old low-importance channel is deleted.
+        private const val CHANNEL_COUNTDOWN = "rest_countdown_v2"
+        private const val OLD_CHANNEL_COUNTDOWN = "rest_countdown"
         private const val CHANNEL_DONE = "rest_done_v1"
         private const val COUNTDOWN_ID = 1
         private const val DONE_ID = 2
         private const val EXTRA_END_AT = "end_at"
         private const val EXTRA_TITLE = "title"
+        private const val EXTRA_TOTAL = "total"
         private const val ACTION_CANCEL = "cancel"
 
         fun createChannels(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
+            manager.deleteNotificationChannel(OLD_CHANNEL_COUNTDOWN)
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_COUNTDOWN, "Rest countdown", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Shows the rest timer between sets"
+                NotificationChannel(CHANNEL_COUNTDOWN, "Rest countdown", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "Shows the time left between sets"
                     setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
             )
             manager.createNotificationChannel(
@@ -156,6 +189,9 @@ class RestTimerService : Service() {
             )
         }
 
+        /** 42 -> "0:42", 95 -> "1:35" */
+        private fun formatSeconds(seconds: Long): String = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+
         private fun openAppIntent(context: Context): PendingIntent = PendingIntent.getActivity(
             context, 0,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
@@ -167,12 +203,13 @@ class RestTimerService : Service() {
             private val app = context.applicationContext
             private var current: Long? = null
 
-            override fun start(endAt: Long, title: String) {
+            override fun start(endAt: Long, title: String, totalMillis: Long) {
                 if (current == endAt || endAt <= System.currentTimeMillis()) return
                 current = endAt
                 val intent = Intent(app, RestTimerService::class.java)
                     .putExtra(EXTRA_END_AT, endAt)
                     .putExtra(EXTRA_TITLE, title)
+                    .putExtra(EXTRA_TOTAL, totalMillis)
                 // Only called while the app is open, which allows starting a foreground service.
                 runCatching { app.startForegroundService(intent) }
             }
